@@ -39,7 +39,7 @@ curl --fail-with-body http://localhost:8000/v1/images/upscale \
   --data '{"image_id":"00000000000000000000000000000000","model":"realesrgan-x4plus","scale":2,"format":"png"}'
 ```
 
-A model that `IMAGIES_UPSCALERS` does not enable returns HTTP 404, and so do weights that are not installed. An enlarged image over 16 million pixels returns HTTP 400. The route is absent when [upscaling is turned off](deployment.md#upscaling).
+A model that `IMAGIES_UPSCALERS` does not enable returns HTTP 404, and so do weights that are not installed. An enlarged image over the pixel limit (`IMAGIES_MAX_PIXELS`, 64 million by default) returns HTTP 400. The route is absent when [upscaling is turned off](deployment.md#upscaling).
 
 ## Generate an image
 

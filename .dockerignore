@@ -6,3 +6,4 @@
 !src/**
 !generation/
 !generation/**
+.telemetry/

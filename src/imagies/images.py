@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Sequence
 from io import BytesIO
@@ -14,9 +15,10 @@ from pydantic import BaseModel, Field, model_validator
 from imagies.errors import ImageMissing, InvalidImage
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
-_MAX_PIXELS = 16_000_000
+MAX_PIXELS_ENV = "IMAGIES_MAX_PIXELS"
+DEFAULT_MAX_PIXELS = 64_000_000
 # The model always runs at its native factor before an optional downscale.
-_MAX_NATIVE_UPSCALE_PIXELS = 4 * _MAX_PIXELS
+_NATIVE_UPSCALE_HEADROOM = 4
 _IMAGE_ID = re.compile(r"[0-9a-f]{32}")
 _FORMATS = ("PNG", "JPEG", "WEBP")
 _SAVE_FORMAT = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
@@ -92,9 +94,24 @@ class Upscale(BaseModel):
     format: Format = "png"
 
 
+def max_pixels_setting() -> int:
+    """Return the pixel limit from IMAGIES_MAX_PIXELS, or the default when unset.
+
+    Underscores are allowed as digit separators. Raises ValueError when the
+    value is not a positive integer.
+    """
+    raw = os.environ.get(MAX_PIXELS_ENV, "").strip().replace("_", "")
+    if not raw:
+        return DEFAULT_MAX_PIXELS
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(f"{MAX_PIXELS_ENV} must be a positive integer, got {raw!r}")
+    return int(raw)
+
+
 class Store:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, max_pixels: int | None = None) -> None:
         self.root = root
+        self.max_pixels = max_pixels if max_pixels is not None else max_pixels_setting()
 
     def path(self, image_id: str) -> Path:
         if not _IMAGE_ID.fullmatch(image_id):
@@ -105,7 +122,7 @@ class Store:
         return path
 
     def save(self, image: Image.Image, format: Format) -> Asset:
-        if image.width * image.height > _MAX_PIXELS:
+        if image.width * image.height > self.max_pixels:
             raise InvalidImage("image exceeds the pixel limit")
         self.root.mkdir(parents=True, exist_ok=True)
         image_id = uuid4().hex
@@ -124,7 +141,7 @@ class Store:
     def ingest(self, content: bytes) -> Asset:
         try:
             with Image.open(BytesIO(content), formats=_FORMATS) as source:
-                if source.width * source.height > _MAX_PIXELS:
+                if source.width * source.height > self.max_pixels:
                     raise InvalidImage("image exceeds the pixel limit")
                 if getattr(source, "is_animated", False):
                     raise InvalidImage("only still images are accepted")
@@ -142,7 +159,7 @@ class Store:
             image = image.crop((x, y, x + width, y + height))
         if spec.width is not None and spec.height is not None:
             size = (spec.width, spec.height)
-            if spec.width * spec.height > _MAX_PIXELS:
+            if spec.width * spec.height > self.max_pixels:
                 raise InvalidImage("canvas exceeds the pixel limit")
             if spec.fit == "cover":
                 image = ImageOps.fit(image, size, Image.Resampling.LANCZOS)
@@ -159,7 +176,7 @@ class Store:
         columns = min(spec.columns, len(paths))
         rows = (len(paths) + columns - 1) // columns
         width, height = columns * spec.cell_width, rows * spec.cell_height
-        if width * height > _MAX_PIXELS:
+        if width * height > self.max_pixels:
             raise InvalidImage("canvas exceeds the pixel limit")
         canvas = Image.new("RGBA", (width, height))
         for index, path in enumerate(paths):
@@ -178,9 +195,9 @@ class Store:
         path = self.path(image_id)
         with Image.open(path) as image:
             width, height = image.size
-        if width * height * factor * factor > _MAX_NATIVE_UPSCALE_PIXELS:
+        if width * height * factor * factor > _NATIVE_UPSCALE_HEADROOM * self.max_pixels:
             raise InvalidImage("image is too large to upscale")
-        if round(width * scale) * round(height * scale) > _MAX_PIXELS:
+        if round(width * scale) * round(height * scale) > self.max_pixels:
             raise InvalidImage("upscaled image would exceed the pixel limit")
         return path
 

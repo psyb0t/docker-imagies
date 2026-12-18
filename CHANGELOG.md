@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.1]
+
+- Add `IMAGIES_MAX_PIXELS` to set the largest image Imagies accepts or produces. The default rises from 16 million to 64 million pixels, so a 4x upscale now fits sources up to about 2000x2000.
+
 ## [0.3.0]
 
 - Add `IMAGIES_MODEL_DOWNLOAD` for startup or first-use downloads of missing CLIP and generation weights.

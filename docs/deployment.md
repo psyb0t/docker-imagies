@@ -90,6 +90,7 @@ It writes the files to `/data/models/upscale` and checks each SHA-256 checksum b
 | `IMAGIES_GENERATION` | Defaults to `1`. Set it to `0` to skip the worker and generation endpoints. |
 | `IMAGIES_MODEL_DOWNLOAD` | Unset by default. Use `startup` or `on-demand` to fetch missing weights automatically. |
 | `IMAGIES_UPSCALERS` | Comma-separated [upscaler IDs](#upscaling). Defaults to `realesrgan-x4plus`. Set it to `none` to turn upscaling off. An unknown ID stops startup. |
+| `IMAGIES_MAX_PIXELS` | Largest image, in pixels, that Imagies accepts or produces: uploads, transforms, montages and upscale results. Defaults to `64000000`. Underscores are allowed (`100_000_000`). The upscale model may briefly hold four times this before scaling down. A value that is not a positive integer stops startup. |
 | `IDLE_TIMEOUT` | Generation model idle timeout, default `5m`. |
 | `LOAD_TIMEOUT` | Generation model load timeout, default `10m`. |
 | `HF_TOKEN` | Optional downloader token for gated weights. |

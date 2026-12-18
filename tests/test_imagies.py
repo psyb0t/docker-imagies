@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from imagies import models
+from imagies.images import DEFAULT_MAX_PIXELS, max_pixels_setting
 from imagies.model_process import ModelProcess
 from imagies.server import build_app
 
@@ -231,13 +232,41 @@ def test_upscale_rest_and_mcp(tmp_path, monkeypatch) -> None:
 
 
 def test_upscale_pixel_limit(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr("imagies.images._MAX_PIXELS", 64 * 48 * 4)
+    monkeypatch.setenv("IMAGIES_MAX_PIXELS", str(64 * 48 * 4))
     app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
     with TestClient(app, base_url="http://localhost") as client:
         image_id = client.post("/v1/images", content=png()).json()["id"]
         native = client.post("/v1/images/upscale", json={"image_id": image_id})
         assert native.status_code == 400
         assert client.post("/v1/images/upscale", json={"image_id": image_id, "scale": 2}).is_success
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, DEFAULT_MAX_PIXELS),
+        ("", DEFAULT_MAX_PIXELS),
+        ("  ", DEFAULT_MAX_PIXELS),
+        ("1", 1),
+        ("100000000", 100_000_000),
+        ("100_000_000", 100_000_000),
+    ],
+)
+def test_max_pixels_setting(monkeypatch, value, expected) -> None:
+    if value is None:
+        monkeypatch.delenv("IMAGIES_MAX_PIXELS", raising=False)
+    else:
+        monkeypatch.setenv("IMAGIES_MAX_PIXELS", value)
+    assert max_pixels_setting() == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "abc", "1.5", "1e6"])
+def test_max_pixels_setting_rejects(tmp_path, monkeypatch, value) -> None:
+    monkeypatch.setenv("IMAGIES_MAX_PIXELS", value)
+    with pytest.raises(ValueError, match="IMAGIES_MAX_PIXELS"):
+        max_pixels_setting()
+    with pytest.raises(ValueError, match="IMAGIES_MAX_PIXELS"):
+        build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
 
 
 @pytest.mark.parametrize("value", ["", "none"])

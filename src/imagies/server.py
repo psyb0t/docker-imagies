@@ -120,7 +120,7 @@ def build_app(
             await stack.enter_async_context(mcp.session_manager.run())
             yield
 
-    app = FastAPI(title="Imagies", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Imagies", version="0.3.1", lifespan=lifespan)
 
     @app.middleware("http")
     async def authorize(request: Request, call_next: Any) -> Response:

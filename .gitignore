@@ -42,3 +42,4 @@ data/
 /website/build/
 /website/guide-order.mjs
 /website/node_modules/
+.telemetry/
