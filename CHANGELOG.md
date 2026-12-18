@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## [0.3.0]
 
 - Add `IMAGIES_MODEL_DOWNLOAD` for startup or first-use downloads of missing CLIP and generation weights.
-
 - Add `POST /v1/unload` to release generation, CLIP, and YOLO memory while the API stays up.
+- Add AI upscaling at `POST /v1/images/upscale` and the MCP `upscale` tool, with up to 4x output, an optional smaller `scale`, and tiling for large images. `GET /v1/upscalers` lists the enabled models with their weight licenses.
+- Add nine downloadable upscalers: Real-ESRGAN x4plus (the default) and its anime model, NMKD Siax, Nomos8k DAT and HAT-L, Nomos2 HQ DAT2, 4x-UltraSharp, Remacri, and the Fooocus upscaler. UltraSharp, Remacri and Fooocus are for personal use only.
+- Add `IMAGIES_UPSCALERS` to choose the offered upscalers. Set it to `none` to remove the upscale route and tool and skip upscaler downloads.
+- Add `python -m imagies.models upscale [IDs | all]` to install upscaler weights, checked by SHA-256. `IMAGIES_MODEL_DOWNLOAD` also fetches the enabled upscalers.
 
 ## [0.2.1]
 

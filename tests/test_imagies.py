@@ -16,7 +16,16 @@ class FakeVisionWorker:
     def __init__(self):
         self.models = set()
 
-    async def execute(self, operation, paths, value):
+    async def execute(self, operation, *args):
+        if operation == "upscale":
+            path, model, scale, tile = args
+            assert path.is_file() and tile in (None, 64)
+            self.models.add(model)
+            factor = scale or 4
+            with Image.open(path) as image:
+                size = (round(image.width * factor), round(image.height * factor))
+                return image.convert("RGBA").resize(size)
+        paths, value = args
         assert all(path.is_file() for path in paths)
         if operation == "match":
             self.models.add("clip")
@@ -87,6 +96,8 @@ def test_auth_and_bad_input(tmp_path, monkeypatch) -> None:
         assert client.get("/v1/engines").status_code == 401
         assert client.post("/v1/mcp").status_code == 401
         assert client.post("/v1/unload").status_code == 401
+        assert client.get("/v1/upscalers").status_code == 401
+        assert client.post("/v1/images/upscale", json={}).status_code == 401
         auth = {"Authorization": "Bearer test-token"}
         assert client.post("/v1/images", content=b"bad", headers=auth).status_code == 400
         assert client.post("/v1/images", content=b"x" * 1025, headers=auth).status_code == 413
@@ -176,3 +187,106 @@ def test_clip_download_timing_and_reuse(tmp_path, monkeypatch, mode) -> None:
         assert len(fetched) == 1
         assert client.post("/v1/images/match", json=payload).is_success
         assert len(fetched) == 1
+
+
+def mcp_call(client, name, arguments):
+    return client.post(
+        "/v1/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        },
+        headers={"Accept": "application/json, text/event-stream"},
+    )
+
+
+def test_upscale_rest_and_mcp(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("IMAGIES_UPSCALERS", raising=False)
+    app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
+    with TestClient(app, base_url="http://localhost") as client:
+        listed = client.get("/v1/upscalers").json()["upscalers"]
+        assert [(item["id"], item["installed"]) for item in listed] == [
+            ("realesrgan-x4plus", False)
+        ]
+        image_id = client.post("/v1/images", content=png()).json()["id"]
+        result = client.post(
+            "/v1/images/upscale", json={"image_id": image_id, "tile": 64, "format": "webp"}
+        )
+        assert result.status_code == 200, result.text
+        assert (result.json()["width"], result.json()["height"]) == (256, 192)
+        halved = client.post("/v1/images/upscale", json={"image_id": image_id, "scale": 2})
+        assert (halved.json()["width"], halved.json()["height"]) == (128, 96)
+        reply = mcp_call(client, "upscale", {"spec": {"image_id": image_id}})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["result"]["structuredContent"]["width"] == 256
+        not_enabled = client.post(
+            "/v1/images/upscale", json={"image_id": image_id, "model": "ultrasharp-4x"}
+        )
+        assert not_enabled.status_code == 404
+        too_far = client.post("/v1/images/upscale", json={"image_id": image_id, "scale": 8})
+        assert too_far.status_code == 422
+        assert client.post("/v1/unload").json() == {"unloaded": ["realesrgan-x4plus"]}
+
+
+def test_upscale_pixel_limit(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("imagies.images._MAX_PIXELS", 64 * 48 * 4)
+    app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
+    with TestClient(app, base_url="http://localhost") as client:
+        image_id = client.post("/v1/images", content=png()).json()["id"]
+        native = client.post("/v1/images/upscale", json={"image_id": image_id})
+        assert native.status_code == 400
+        assert client.post("/v1/images/upscale", json={"image_id": image_id, "scale": 2}).is_success
+
+
+@pytest.mark.parametrize("value", ["", "none"])
+def test_upscale_switch_off(tmp_path, monkeypatch, value) -> None:
+    monkeypatch.setenv("IMAGIES_UPSCALERS", value)
+    app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
+    with TestClient(app, base_url="http://localhost") as client:
+        assert client.get("/v1/upscalers").json() == {"upscalers": []}
+        assert "upscale" not in client.get("/v1/engines").json()["engines"]
+        image_id = client.post("/v1/images", content=png()).json()["id"]
+        assert client.post("/v1/images/upscale", json={"image_id": image_id}).status_code in (
+            404,
+            405,
+        )
+        reply = mcp_call(client, "upscale", {"spec": {"image_id": image_id}})
+        assert reply.json()["result"]["isError"] is True
+        assert "/v1/images/upscale" not in app.openapi()["paths"]
+
+
+def test_upscale_switch_selects_models(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("IMAGIES_UPSCALERS", "ultrasharp-4x, nomos8k-dat-4x")
+    app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
+    with TestClient(app, base_url="http://localhost") as client:
+        listed = client.get("/v1/upscalers").json()["upscalers"]
+        assert [(item["id"], item["commercial"]) for item in listed] == [
+            ("ultrasharp-4x", False),
+            ("nomos8k-dat-4x", True),
+        ]
+    monkeypatch.setenv("IMAGIES_UPSCALERS", "missing-model")
+    with pytest.raises(ValueError, match="missing-model"):
+        build_app(tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["startup", "on-demand"])
+def test_upscale_download_timing(tmp_path, monkeypatch, mode) -> None:
+    monkeypatch.setenv("IMAGIES_MODEL_DOWNLOAD", mode)
+    monkeypatch.setenv("IMAGIES_UPSCALERS", "realesrgan-x4plus,nmkd-siax-4x")
+    monkeypatch.setattr("imagies.server.download_clip", lambda root: root / "clip")
+    fetched = []
+    monkeypatch.setattr(
+        "imagies.server.download_upscalers",
+        lambda directory, names: fetched.append((directory, names)),
+    )
+    directory = tmp_path / "models" / "upscale"
+    app = build_app(tmp_path, vision_worker=ModelProcess(FakeVisionWorker))
+    with TestClient(app, base_url="http://localhost") as client:
+        startup = [(directory, ("realesrgan-x4plus", "nmkd-siax-4x"))]
+        assert fetched == (startup if mode == "startup" else [])
+        image_id = client.post("/v1/images", content=png()).json()["id"]
+        spec = {"image_id": image_id, "model": "nmkd-siax-4x"}
+        assert client.post("/v1/images/upscale", json=spec).is_success
+        assert fetched[-1] == (directory, ("nmkd-siax-4x",))

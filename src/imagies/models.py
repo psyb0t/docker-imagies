@@ -8,8 +8,9 @@ import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
-from imagies.constants import GENERATION_MODELS_DIR, MODELS_DIR
+from imagies.constants import GENERATION_MODELS_DIR, MODELS_DIR, UPSCALE_MODELS_DIR
 from imagies.generation_models import download_generation
+from imagies.upscale_models import UPSCALERS, download_upscalers, enabled_upscalers
 
 _CLIP_REVISION = "bf8895cff1da285aa497db31204d14464adcaa7c"
 _CLIP_BASE = f"https://huggingface.co/openai/clip-vit-base-patch32/resolve/{_CLIP_REVISION}"
@@ -29,6 +30,7 @@ _MAX_WEIGHT = 620 * _CHUNK_BYTES
 _MAX_CONFIG = 4 * _CHUNK_BYTES
 _DOWNLOAD_ENV = "IMAGIES_MODEL_DOWNLOAD"
 _DOWNLOAD_MODES = {"startup", "on-demand"}
+_ALL_UPSCALERS = "all"
 
 
 def model_download_mode() -> str:
@@ -86,10 +88,26 @@ def _download_missing_clip_files(models: Path, destination: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Download a model as regular local files.")
-    parser.add_argument("model", choices=["clip", "generation-cpu", "generation-cuda"])
+    parser.add_argument("model", choices=["clip", "generation-cpu", "generation-cuda", "upscale"])
+    parser.add_argument(
+        "upscalers",
+        nargs="*",
+        metavar="UPSCALER",
+        help=(
+            f"With upscale: IDs to install, or {_ALL_UPSCALERS}. "
+            f"Defaults to the models enabled by IMAGIES_UPSCALERS. Choices: {', '.join(UPSCALERS)}."
+        ),
+    )
     options = parser.parse_args()
+    if options.upscalers and options.model != "upscale":
+        parser.error("upscaler IDs are only accepted with upscale")
     if options.model == "clip":
         print(download_clip(MODELS_DIR))
+        return
+    if options.model == "upscale":
+        print(
+            download_upscalers(UPSCALE_MODELS_DIR, _selected_upscalers(parser, options.upscalers))
+        )
         return
     print(
         download_generation(
@@ -98,6 +116,20 @@ def main() -> None:
             token=os.environ.get("HF_TOKEN", ""),
         )
     )
+
+
+def _selected_upscalers(parser: argparse.ArgumentParser, names: list[str]) -> tuple[str, ...]:
+    if names == [_ALL_UPSCALERS]:
+        return tuple(UPSCALERS)
+    if not names:
+        selected = enabled_upscalers()
+        if not selected:
+            parser.error("IMAGIES_UPSCALERS disables upscaling; name the models to install")
+        return selected
+    unknown = [name for name in names if name not in UPSCALERS]
+    if unknown:
+        parser.error(f"unknown upscalers: {', '.join(unknown)}")
+    return tuple(dict.fromkeys(names))
 
 
 if __name__ == "__main__":

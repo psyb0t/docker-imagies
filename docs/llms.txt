@@ -1,6 +1,6 @@
 # Imagies
 
-> Still-image editing, CLIP matching, YOLO detection, and Stable Diffusion over REST and MCP.
+> Still-image editing, AI upscaling, CLIP matching, YOLO detection, and Stable Diffusion over REST and MCP.
 
 - [Guide](https://psyb0t.github.io/docker-imagies/)
 - [Deployment](https://psyb0t.github.io/docker-imagies/deployment/)

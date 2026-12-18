@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "code-plugin",
   "summary": "Connect an agent to a self-hosted Imagies server over MCP.",
-  "description": "Crop, resize and convert with transform, make a grid with montage, rank text queries with match, find objects with detect, and generate images with generate. Run Imagies and supply its URL. https://github.com/psyb0t/docker-imagies",
+  "description": "Crop, resize and convert with transform, make a grid with montage, rank text queries with match, find objects with detect, enlarge images with upscale, and generate images with generate. Run Imagies and supply its URL. https://github.com/psyb0t/docker-imagies",
   "extensions": [
     "./index.js"
   ],

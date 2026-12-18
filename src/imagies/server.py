@@ -17,7 +17,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from imagies.constants import DATA_DIR
+from imagies.constants import DATA_DIR, UPSCALE_DIR_NAME
 from imagies.errors import ImageMissing, InvalidImage, ModelProcessError, ModelUnavailable
 from imagies.generation import Generation, attach_generation
 from imagies.images import (
@@ -29,9 +29,16 @@ from imagies.images import (
     Montage,
     Store,
     Transform,
+    Upscale,
 )
 from imagies.model_process import ModelProcess
 from imagies.models import download_clip, model_download_mode
+from imagies.upscale_models import (
+    UPSCALERS,
+    download_upscalers,
+    enabled_upscalers,
+    has_upscaler,
+)
 from imagies.vision import Vision, VisionWorker
 
 _SERVICE_TAGS = ["Service"]
@@ -44,6 +51,20 @@ class UnloadResult(BaseModel):
     unloaded: list[str] = Field(description="IDs of models and vision engines released.")
 
 
+class UpscalerInfo(BaseModel):
+    id: str
+    architecture: str
+    scale: int = Field(description="Native upscaling factor.")
+    license: str = Field(description="SPDX license of the weights, or `unspecified`.")
+    commercial: bool = Field(description="Whether the weight license allows commercial use.")
+    description: str
+    installed: bool = Field(description="Whether the weights are in the data volume.")
+
+
+class UpscalerList(BaseModel):
+    upscalers: list[UpscalerInfo] = Field(description="Enabled upscalers, default first.")
+
+
 def build_app(
     data_dir: Path,
     auth_token: str = "",
@@ -54,6 +75,8 @@ def build_app(
     store = Store(data_dir / "images")
     vision = Vision(data_dir / "models")
     download_mode = model_download_mode()
+    upscalers = enabled_upscalers()
+    upscale_dir = vision.root / UPSCALE_DIR_NAME
     if generation is not None and download_mode:
         generation.enable_downloads(vision.root / "generation")
     worker = vision_worker if vision_worker is not None else ModelProcess(VisionWorker, vision.root)
@@ -88,6 +111,8 @@ def build_app(
             stack.push_async_callback(worker.stop)
             if download_mode == "startup":
                 await run_in_threadpool(download_clip, vision.root)
+                if upscalers:
+                    await run_in_threadpool(download_upscalers, upscale_dir, upscalers)
                 if generation is not None:
                     await generation.prefetch()
             if generation is not None:
@@ -95,7 +120,7 @@ def build_app(
             await stack.enter_async_context(mcp.session_manager.run())
             yield
 
-    app = FastAPI(title="Imagies", version="0.2.1", lifespan=lifespan)
+    app = FastAPI(title="Imagies", version="0.3.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def authorize(request: Request, call_next: Any) -> Response:
@@ -172,7 +197,34 @@ def build_app(
         description="List vision engines that can use installed weights or a configured download.",
     )
     async def engines() -> dict[str, list[str]]:
-        return {"engines": vision.available(downloadable_clip=bool(download_mode))}
+        return {
+            "engines": vision.available(
+                downloadable_clip=bool(download_mode),
+                upscalers=upscalers,
+                downloadable_upscalers=bool(download_mode),
+            )
+        }
+
+    @app.get(
+        "/v1/upscalers",
+        tags=_SERVICE_TAGS,
+        description="List the upscalers enabled by IMAGIES_UPSCALERS with their weight licenses.",
+    )
+    async def list_upscalers() -> UpscalerList:
+        return UpscalerList(
+            upscalers=[
+                UpscalerInfo(
+                    id=model,
+                    architecture=UPSCALERS[model].architecture,
+                    scale=UPSCALERS[model].scale,
+                    license=UPSCALERS[model].license,
+                    commercial=UPSCALERS[model].commercial,
+                    description=UPSCALERS[model].description,
+                    installed=has_upscaler(upscale_dir, model),
+                )
+                for model in upscalers
+            ]
+        )
 
     @app.post(
         "/v1/images",
@@ -283,6 +335,38 @@ def build_app(
             ]
         }
 
+    async def upscale(spec: Upscale) -> Asset:
+        """Upscale one staged image with an AI model. Returns the new image ID and dimensions."""
+        model = spec.model or upscalers[0]
+        if model not in upscalers:
+            raise ModelUnavailable(f"upscaler {model} is not enabled")
+        factor = UPSCALERS[model].scale
+        if spec.scale is not None and spec.scale > factor:
+            raise InvalidImage(f"{model} upscales up to {factor}x")
+        path = await run_in_threadpool(
+            store.check_upscale, spec.image_id, factor, spec.scale or factor
+        )
+        async with model_operation():
+            if download_mode:
+                try:
+                    await run_in_threadpool(download_upscalers, upscale_dir, (model,))
+                except (OSError, ValueError) as exc:
+                    _log.warning(
+                        "upscaler weights unavailable", extra={"model": model, "reason": str(exc)}
+                    )
+                    raise HTTPException(
+                        HTTPStatus.SERVICE_UNAVAILABLE, f"{model} weights are unavailable"
+                    ) from exc
+            image = await worker.call("upscale", path, model, spec.scale, spec.tile)
+        return await run_in_threadpool(store.save, image, spec.format)
+
+    if upscalers:
+        app.post(
+            "/v1/images/upscale",
+            tags=_IMAGE_TAGS,
+            description="Upscale a staged image with an enabled AI upscaler.",
+        )(upscale)
+        mcp.tool()(upscale)
     if generation is not None:
         attach_generation(app, mcp, store, generation, model_operation)
     app.mount("/v1/mcp", mcp.streamable_http_app())

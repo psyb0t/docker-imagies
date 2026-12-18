@@ -29,6 +29,18 @@ curl --fail-with-body http://localhost:8000/v1/images/transform \
   --data '{"image_id":"00000000000000000000000000000000","width":640,"height":480,"fit":"contain","format":"webp"}'
 ```
 
+## Upscale a staged image
+
+`GET /v1/upscalers` lists the enabled upscalers, default first. Send a staged image ID to `POST /v1/images/upscale`. The response gives a new ID for the enlarged image. Leave out `model` to use the default, and `scale` for the model's full 4x. `tile` sets the size of the pieces the model processes, 64 to 1024 input pixels; smaller tiles use less memory.
+
+```sh
+curl --fail-with-body http://localhost:8000/v1/images/upscale \
+  -H 'Content-Type: application/json' \
+  --data '{"image_id":"00000000000000000000000000000000","model":"realesrgan-x4plus","scale":2,"format":"png"}'
+```
+
+A model that `IMAGIES_UPSCALERS` does not enable returns HTTP 404, and so do weights that are not installed. An enlarged image over 16 million pixels returns HTTP 400. The route is absent when [upscaling is turned off](deployment.md#upscaling).
+
 ## Generate an image
 
 Use `GET /v1/models` to find the exact model ID. The OpenAI-compatible generation route returns the generated image as base64 when you request `b64_json`.

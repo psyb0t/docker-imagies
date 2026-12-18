@@ -70,8 +70,8 @@ def test_openai_routes_and_mcp(tmp_path) -> None:
         )
         assert listing.status_code == 200, listing.text
         tools = {item["name"]: item for item in listing.json()["result"]["tools"]}
-        assert set(tools) == {"transform", "montage", "match", "detect", "generate"}
-        for name in ("transform", "montage", "match", "detect"):
+        assert set(tools) == {"transform", "montage", "match", "detect", "upscale", "generate"}
+        for name in ("transform", "montage", "match", "detect", "upscale"):
             assert tools[name]["description"].strip()
             assert tools[name]["inputSchema"]["required"] == ["spec"]
         generate = tools["generate"]
@@ -205,6 +205,7 @@ def test_download_integrity_and_existing_weight(tmp_path) -> None:
 @pytest.mark.parametrize("mode", ["startup", "on-demand"])
 def test_automatic_generation_download_fetches_only_missing_files(tmp_path, monkeypatch, mode):
     monkeypatch.setenv("IMAGIES_MODEL_DOWNLOAD", mode)
+    monkeypatch.setenv("IMAGIES_UPSCALERS", "none")
     registry = tmp_path / "registry.json"
     registry.write_text(
         json.dumps(

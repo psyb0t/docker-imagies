@@ -15,6 +15,8 @@ from imagies.errors import ImageMissing, InvalidImage
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _MAX_PIXELS = 16_000_000
+# The model always runs at its native factor before an optional downscale.
+_MAX_NATIVE_UPSCALE_PIXELS = 4 * _MAX_PIXELS
 _IMAGE_ID = re.compile(r"[0-9a-f]{32}")
 _FORMATS = ("PNG", "JPEG", "WEBP")
 _SAVE_FORMAT = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}
@@ -66,6 +68,28 @@ class Match(BaseModel):
 class Detect(BaseModel):
     image_ids: list[ImageId] = Field(min_length=1, max_length=32)
     confidence: float = Field(default=0.3, strict=True, gt=0, lt=1)
+
+
+class Upscale(BaseModel):
+    image_id: ImageId
+    model: str | None = Field(
+        default=None,
+        description="Upscaler ID from GET /v1/upscalers. Defaults to the first enabled one.",
+    )
+    scale: float | None = Field(
+        default=None,
+        gt=1,
+        le=4,
+        description="Output scale. Defaults to the model's native factor.",
+    )
+    tile: int | None = Field(
+        default=None,
+        strict=True,
+        ge=64,
+        le=1024,
+        description="Tile side in input pixels. Defaults to 512 on CUDA and 256 on CPU.",
+    )
+    format: Format = "png"
 
 
 class Store:
@@ -148,6 +172,17 @@ class Store:
                 y, x = divmod(index, columns)
                 canvas.paste(tile, (x * spec.cell_width, y * spec.cell_height))
         return self.save(canvas, "png")
+
+    def check_upscale(self, image_id: str, factor: int, scale: float) -> Path:
+        """Return the image path, or raise InvalidImage when the result would be too large."""
+        path = self.path(image_id)
+        with Image.open(path) as image:
+            width, height = image.size
+        if width * height * factor * factor > _MAX_NATIVE_UPSCALE_PIXELS:
+            raise InvalidImage("image is too large to upscale")
+        if round(width * scale) * round(height * scale) > _MAX_PIXELS:
+            raise InvalidImage("upscaled image would exceed the pixel limit")
+        return path
 
     def paths(self, image_ids: Sequence[str]) -> list[Path]:
         return [self.path(image_id) for image_id in image_ids]

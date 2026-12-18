@@ -8,12 +8,19 @@ from typing import Any
 
 from PIL import Image
 
+from imagies.constants import UPSCALE_DIR_NAME
 from imagies.errors import ModelUnavailable
+from imagies.upscale_models import UPSCALERS, has_upscaler, upscaler_path
 
 _SIDE = 640
 _NMS_IOU = 0.45
 _MAX_CANDIDATES = 1000
 _MAX_DETECTIONS = 100
+_UPSCALE_ENGINE = "upscale"
+_TILE_OVERLAP = 32
+_CPU_TILE = 256
+_CUDA_TILE = 512
+_PIXEL_MAX = 255
 
 
 class Vision:
@@ -22,10 +29,26 @@ class Vision:
         self.lock = Lock()
         self.models: dict[str, Any] = {}
 
-    def available(self, *, downloadable_clip: bool = False) -> list[str]:
+    def available(
+        self,
+        *,
+        downloadable_clip: bool = False,
+        upscalers: tuple[str, ...] = (),
+        downloadable_upscalers: bool = False,
+    ) -> list[str]:
         clip = self.root / "clip"
         yolo = self.root / "yolo"
         engines = []
+        if (
+            upscalers
+            and find_spec("torch")
+            and find_spec("spandrel")
+            and (
+                downloadable_upscalers
+                or any(has_upscaler(self.root / UPSCALE_DIR_NAME, model) for model in upscalers)
+            )
+        ):
+            engines.append(_UPSCALE_ENGINE)
         if (
             find_spec("torch")
             and find_spec("transformers")
@@ -105,18 +128,59 @@ class Vision:
                 for path in paths
             ]
 
+    def upscale(self, path: Path, model: str, scale: float | None, tile: int | None) -> Image.Image:
+        """Upscale one image with an installed model and return the result.
+
+        Only one upscaler stays resident; loading another releases the previous one.
+        Raises ModelUnavailable when the dependencies or weights are missing.
+        """
+        with self.lock:
+            if model not in self.models:
+                for resident in [name for name in self.models if name in UPSCALERS]:
+                    del self.models[resident]
+                self.models[model] = self._load_upscaler(model)
+            return _upscale(self.models[model], path, scale, tile)
+
+    def _load_upscaler(self, model: str) -> Any:
+        if not (find_spec("torch") and find_spec("spandrel")):
+            raise ModelUnavailable("upscaling needs torch and spandrel")
+        directory = self.root / UPSCALE_DIR_NAME
+        if not has_upscaler(directory, model):
+            raise ModelUnavailable(f"{model} weights are not installed")
+        import torch
+        from spandrel import ImageModelDescriptor, ModelLoader
+
+        upscaler = UPSCALERS[model]
+        path = upscaler_path(directory, model)
+        if upscaler.rename_keys or path.suffix == ".bin":
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            for old, new in upscaler.rename_keys:
+                state = {key.replace(old, new): value for key, value in state.items()}
+            descriptor = ModelLoader().load_from_state_dict(state)
+        else:
+            descriptor = ModelLoader().load_from_file(path)
+        if not isinstance(descriptor, ImageModelDescriptor):
+            raise ValueError(f"{model} is not a single-image upscaling model")
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        descriptor = descriptor.to(device).eval()
+        if device == "cuda" and descriptor.supports_half:
+            descriptor = descriptor.half()
+        return descriptor, device
+
 
 class VisionWorker:
     def __init__(self, root: Path) -> None:
         self.vision = Vision(root)
         self._lock = asyncio.Lock()
 
-    async def execute(self, operation: str, *args: Any) -> list[dict[str, Any]]:
+    async def execute(self, operation: str, *args: Any) -> Any:
         async with self._lock:
             if operation == "match":
                 return await asyncio.to_thread(self.vision.match, *args)
             if operation == "detect":
                 return await asyncio.to_thread(self.vision.detect, *args)
+            if operation == _UPSCALE_ENGINE:
+                return await asyncio.to_thread(self.vision.upscale, *args)
         raise ValueError("unknown vision operation")
 
     def resident(self) -> list[str]:
@@ -218,3 +282,48 @@ def _clip_matches(model_parts: Any, paths: list[Path], queries: list[str]) -> li
                     {"matches": sorted(matches, key=lambda match: match["score"], reverse=True)}
                 )
     return result
+
+
+def _upscale(
+    model_parts: Any,
+    path: Path,
+    scale: float | None,
+    tile: int | None,
+) -> Image.Image:
+    import numpy as np
+    import torch
+
+    descriptor, device = model_parts
+    factor = descriptor.scale
+    tile = tile or (_CUDA_TILE if device == "cuda" else _CPU_TILE)
+    dtype = next(descriptor.model.parameters()).dtype
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    width, height = image.size
+    pixels = np.asarray(image.convert("RGB"))
+    output = np.empty((height * factor, width * factor, 3), dtype=np.uint8)
+    with torch.inference_mode():
+        for top in range(0, height, tile):
+            for left in range(0, width, tile):
+                bottom, right = min(top + tile, height), min(left + tile, width)
+                # Overlapping context hides seams; only the inner tile is kept.
+                pad_top, pad_left = min(top, _TILE_OVERLAP), min(left, _TILE_OVERLAP)
+                crop = pixels[
+                    top - pad_top : min(bottom + _TILE_OVERLAP, height),
+                    left - pad_left : min(right + _TILE_OVERLAP, width),
+                ]
+                tensor = torch.from_numpy(crop.copy()).permute(2, 0, 1)[None]
+                tensor = (tensor.to(device=device, dtype=dtype) / _PIXEL_MAX).contiguous()
+                result = descriptor(tensor)[0].permute(1, 2, 0).float().mul(_PIXEL_MAX)
+                result = result.round().clamp(0, _PIXEL_MAX).to(torch.uint8).cpu().numpy()
+                inner = result[
+                    pad_top * factor : (pad_top + bottom - top) * factor,
+                    pad_left * factor : (pad_left + right - left) * factor,
+                ]
+                output[top * factor : bottom * factor, left * factor : right * factor] = inner
+    upscaled = Image.fromarray(output, "RGB").convert("RGBA")
+    upscaled.putalpha(image.getchannel("A").resize(upscaled.size, Image.Resampling.LANCZOS))
+    if scale is not None and scale != factor:
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        upscaled = upscaled.resize(size, Image.Resampling.LANCZOS)
+    return upscaled

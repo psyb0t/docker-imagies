@@ -25,9 +25,13 @@ class Asset:
     sha256: str
     remote_name: str | None = None
     gated: bool = False
+    source: str | None = None
 
     @property
     def url(self) -> str:
+        """Return the pinned download URL: `source` when set, otherwise the Hugging Face file."""
+        if self.source:
+            return self.source
         return f"{_HUB}/{self.repo}/resolve/{self.revision}/{self.remote_name or self.name}"
 
 
@@ -139,11 +143,11 @@ def download_asset(client: httpx.Client, directory: Path, asset: Asset, token: s
 
 def download_generation(directory: Path, *, cuda: bool, token: str = "") -> Path:
     assets = CUDA_ASSETS if cuda else CPU_ASSETS
-    _download_assets(directory, assets, token)
+    download_assets(directory, assets, token)
     return directory
 
 
-def _download_assets(directory: Path, assets: tuple[Asset, ...], token: str) -> None:
+def download_assets(directory: Path, assets: tuple[Asset, ...], token: str = "") -> None:
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".imagies-download.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -192,7 +196,7 @@ class GenerationDownloads:
             unmanaged = [name for name in missing if name not in self._assets]
             if unmanaged:
                 raise ValueError(f"No download source for {', '.join(unmanaged)}")
-            _download_assets(
+            download_assets(
                 self._directory, tuple(self._assets[name] for name in missing), self._token
             )
 
