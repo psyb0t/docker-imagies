@@ -58,6 +58,8 @@ For YOLO, put a YOLOv8 detection ONNX export at `/data/models/yolo/model.onnx`. 
 
 Upscaling uses Real-ESRGAN x4plus unless you pick others with `IMAGIES_UPSCALERS`. Nine models are available, including DAT, HAT and the Fooocus upscaler. Some of their weights allow personal use only. Set `IMAGIES_UPSCALERS=none` to turn upscaling off and skip its downloads. Install the enabled ones with `python -m imagies.models upscale`. The [upscaling guide](https://psyb0t.github.io/docker-imagies/deployment/#upscaling) lists every model and its license.
 
+The upscaler and the CLIP and YOLO worker each release their models after five idle minutes by default. To free just the upscaler immediately, call `DELETE /v1/upscalers/model`.
+
 The standard and NVIDIA vision images get PyTorch from Torchbase. For CLIP and upscaling on NVIDIA, use `psyb0t/imagies:latest-cuda` and pass `--gpus all`. YOLO uses the ONNX Runtime CPU provider.
 
 ## Image generation

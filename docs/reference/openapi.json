@@ -511,7 +511,7 @@
   },
   "info": {
     "title": "Imagies",
-    "version": "0.3.1"
+    "version": "0.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -1257,7 +1257,7 @@
     },
     "/v1/unload": {
       "post": {
-        "description": "Stop resident generation and vision model processes and return their IDs.",
+        "description": "Stop resident generation, analysis and upscaling models and return their IDs.",
         "operationId": "unload_all_v1_unload_post",
         "responses": {
           "200": {
@@ -1297,6 +1297,31 @@
           }
         },
         "summary": "List Upscalers",
+        "tags": [
+          "Service"
+        ]
+      }
+    },
+    "/v1/upscalers/model": {
+      "delete": {
+        "description": "Unload the resident upscaler and return its ID.",
+        "operationId": "unload_upscaler_v1_upscalers_model_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnloadResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "An upscale request is in progress."
+          }
+        },
+        "summary": "Unload Upscaler",
         "tags": [
           "Service"
         ]

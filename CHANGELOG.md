@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.0]
+
+- Unload the upscaler and CLIP and YOLO models after five idle minutes by default. Set `IMAGIES_VISION_IDLE_TIMEOUT_SECONDS` to change the timeout.
+- Add `DELETE /v1/upscalers/model` to unload just the upscaler.
+
 ## [0.3.1]
 
 - Add `IMAGIES_MAX_PIXELS` to set the largest image Imagies accepts or produces. The default rises from 16 million to 64 million pixels, so a 4x upscale now fits sources up to about 2000x2000.

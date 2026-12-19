@@ -98,6 +98,7 @@ class ModelProcess:
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._resident: Any = None
+        self._last_finished = 0.0
 
     @property
     def busy(self) -> bool:
@@ -168,8 +169,18 @@ class ModelProcess:
             raise ModelProcessError("model worker disconnected") from exc
         finally:
             self._pending.pop(request_id, None)
+            self._last_finished = asyncio.get_running_loop().time()
             if future.done() and not future.cancelled():
                 future.exception()
+
+    async def stop_if_idle(self, timeout: int) -> None:
+        async with self._lifecycle:
+            idle_for = asyncio.get_running_loop().time() - self._last_finished
+            if self._process is None or self._pending or idle_for < timeout:
+                return
+            _log.info("unloading idle model worker", extra={"models": self.resident})
+            with CancelScope(shield=True):
+                await self._stop()
 
     async def stop(self) -> None:
         async with self._lifecycle:

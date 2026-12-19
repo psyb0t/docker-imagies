@@ -41,6 +41,8 @@ curl --fail-with-body http://localhost:8000/v1/images/upscale \
 
 A model that `IMAGIES_UPSCALERS` does not enable returns HTTP 404, and so do weights that are not installed. An enlarged image over the pixel limit (`IMAGIES_MAX_PIXELS`, 64 million by default) returns HTTP 400. The route is absent when [upscaling is turned off](deployment.md#upscaling).
 
+`DELETE /v1/upscalers/model` stops the upscaler process and returns its model ID in `unloaded`. It returns an empty list if no upscaler is loaded, or HTTP 409 while an upscale request is in progress. The next upscale loads the model again. The endpoint is available when upscaling is enabled.
+
 ## Generate an image
 
 Use `GET /v1/models` to find the exact model ID. The OpenAI-compatible generation route returns the generated image as base64 when you request `b64_json`.
@@ -72,4 +74,4 @@ Unknown engine IDs return 404. Deployments that use the old `/sdcpp/v1/` paths c
 
 ## Unload all models
 
-`POST /v1/unload` stops resident generation and vision model processes. The response lists the released generation model IDs and vision engine names in `unloaded`. An idle service returns an empty list. A model load or active inference returns HTTP 409. The next request starts its worker again.
+`POST /v1/unload` stops resident generation, analysis and upscaling models. The response lists the released IDs in `unloaded`, or an empty list if nothing is loaded. A model load or active inference returns HTTP 409. The next request starts its worker again.

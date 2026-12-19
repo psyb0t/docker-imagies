@@ -10,6 +10,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
+from anyio import create_task_group
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from mcp.server.fastmcp import FastMCP
@@ -44,7 +45,21 @@ from imagies.vision import Vision, VisionWorker
 _SERVICE_TAGS = ["Service"]
 _IMAGE_TAGS = ["Images"]
 _ANALYSIS_TAGS = ["Analysis"]
+_VISION_IDLE_ENV = "IMAGIES_VISION_IDLE_TIMEOUT_SECONDS"
+_DEFAULT_VISION_IDLE_TIMEOUT = 300
+_VISION_IDLE_CHECK_INTERVAL = 1
 _log = logging.getLogger(__name__)
+
+
+def _vision_idle_timeout() -> int:
+    value = os.environ.get(_VISION_IDLE_ENV, str(_DEFAULT_VISION_IDLE_TIMEOUT))
+    try:
+        timeout = int(value)
+    except ValueError as exc:
+        raise ValueError(f"{_VISION_IDLE_ENV} must be a positive integer") from exc
+    if timeout <= 0:
+        raise ValueError(f"{_VISION_IDLE_ENV} must be a positive integer")
+    return timeout
 
 
 class UnloadResult(BaseModel):
@@ -71,6 +86,7 @@ def build_app(
     generation: Generation | None = None,
     *,
     vision_worker: ModelProcess | None = None,
+    upscale_worker: ModelProcess | None = None,
 ) -> FastAPI:
     store = Store(data_dir / "images")
     vision = Vision(data_dir / "models")
@@ -79,9 +95,13 @@ def build_app(
     upscale_dir = vision.root / UPSCALE_DIR_NAME
     if generation is not None and download_mode:
         generation.enable_downloads(vision.root / "generation")
-    worker = vision_worker if vision_worker is not None else ModelProcess(VisionWorker, vision.root)
+    vision_process = vision_worker or ModelProcess(VisionWorker, vision.root)
+    upscale_process = upscale_worker or ModelProcess(VisionWorker, vision.root)
+    idle_timeout = _vision_idle_timeout()
+    vision_lock = asyncio.Lock()
     unload_lock = asyncio.Lock()
     active_operations = 0
+    active_upscales = 0
     mcp = FastMCP(
         "imagies",
         stateless_http=True,
@@ -105,10 +125,17 @@ def build_app(
         ),
     )
 
+    async def unload_idle_vision() -> None:
+        while True:
+            await asyncio.sleep(_VISION_IDLE_CHECK_INTERVAL)
+            await vision_process.stop_if_idle(idle_timeout)
+            await upscale_process.stop_if_idle(idle_timeout)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
-            stack.push_async_callback(worker.stop)
+            stack.push_async_callback(vision_process.stop)
+            stack.push_async_callback(upscale_process.stop)
             if download_mode == "startup":
                 await run_in_threadpool(download_clip, vision.root)
                 if upscalers:
@@ -118,9 +145,14 @@ def build_app(
             if generation is not None:
                 await stack.enter_async_context(generation.run())
             await stack.enter_async_context(mcp.session_manager.run())
-            yield
+            async with create_task_group() as tasks:
+                tasks.start_soon(unload_idle_vision)
+                try:
+                    yield
+                finally:
+                    tasks.cancel_scope.cancel()
 
-    app = FastAPI(title="Imagies", version="0.3.1", lifespan=lifespan)
+    app = FastAPI(title="Imagies", version="0.4.0", lifespan=lifespan)
 
     @app.middleware("http")
     async def authorize(request: Request, call_next: Any) -> Response:
@@ -154,20 +186,22 @@ def build_app(
             raise HTTPException(HTTPStatus.CONFLICT, "models are being unloaded")
 
     @asynccontextmanager
-    async def model_operation() -> AsyncIterator[None]:
-        nonlocal active_operations
+    async def model_operation(*, upscaling: bool = False) -> AsyncIterator[None]:
+        nonlocal active_operations, active_upscales
         check_unloading()
         active_operations += 1
+        active_upscales += upscaling
         try:
             yield
         finally:
+            active_upscales -= upscaling
             active_operations -= 1
 
     @app.post(
         "/v1/unload",
         tags=_SERVICE_TAGS,
         summary="Unload all models",
-        description="Stop resident generation and vision model processes and return their IDs.",
+        description="Stop resident generation, analysis and upscaling models and return their IDs.",
         responses={409: {"description": "A model is loading or processing a request."}},
     )
     async def unload_all() -> UnloadResult:
@@ -176,8 +210,19 @@ def build_app(
             raise HTTPException(HTTPStatus.CONFLICT, "a model is busy")
         async with unload_lock:
             unloaded = await generation.unload_resident() if generation is not None else []
-            unloaded.extend(worker.resident or [])
-            await worker.stop()
+            unloaded.extend(vision_process.resident or [])
+            unloaded.extend(upscale_process.resident or [])
+            await vision_process.stop()
+            await upscale_process.stop()
+        return UnloadResult(unloaded=unloaded)
+
+    async def unload_upscaler() -> UnloadResult:
+        check_unloading()
+        if active_upscales:
+            raise HTTPException(HTTPStatus.CONFLICT, "the upscaler is busy")
+        async with unload_lock:
+            unloaded = upscale_process.resident or []
+            await upscale_process.stop()
         return UnloadResult(unloaded=unloaded)
 
     @app.get("/health", include_in_schema=False)
@@ -309,7 +354,8 @@ def build_app(
                     raise HTTPException(
                         HTTPStatus.SERVICE_UNAVAILABLE, "CLIP weights are unavailable"
                     ) from exc
-            results = await worker.call("match", paths, spec.queries)
+            async with vision_lock:
+                results = await vision_process.call("match", paths, spec.queries)
         return {
             "images": [
                 {"image_id": image_id, **result}
@@ -326,8 +372,8 @@ def build_app(
     async def detect(spec: Detect) -> dict[str, list[dict[str, Any]]]:
         """Find objects in staged images. Returns labels, scores, and normalized boxes."""
         paths = store.paths(spec.image_ids)
-        async with model_operation():
-            results = await worker.call("detect", paths, spec.confidence)
+        async with model_operation(), vision_lock:
+            results = await vision_process.call("detect", paths, spec.confidence)
         return {
             "images": [
                 {"image_id": image_id, **result}
@@ -346,7 +392,7 @@ def build_app(
         path = await run_in_threadpool(
             store.check_upscale, spec.image_id, factor, spec.scale or factor
         )
-        async with model_operation():
+        async with model_operation(upscaling=True):
             if download_mode:
                 try:
                     await run_in_threadpool(download_upscalers, upscale_dir, (model,))
@@ -357,10 +403,17 @@ def build_app(
                     raise HTTPException(
                         HTTPStatus.SERVICE_UNAVAILABLE, f"{model} weights are unavailable"
                     ) from exc
-            image = await worker.call("upscale", path, model, spec.scale, spec.tile)
+            async with vision_lock:
+                image = await upscale_process.call("upscale", path, model, spec.scale, spec.tile)
         return await run_in_threadpool(store.save, image, spec.format)
 
     if upscalers:
+        app.delete(
+            "/v1/upscalers/model",
+            tags=_SERVICE_TAGS,
+            description="Unload the resident upscaler and return its ID.",
+            responses={409: {"description": "An upscale request is in progress."}},
+        )(unload_upscaler)
         app.post(
             "/v1/images/upscale",
             tags=_IMAGE_TAGS,
